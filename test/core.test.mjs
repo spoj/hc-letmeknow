@@ -258,17 +258,17 @@ test("classifyHcError recognizes exit codes and JSON error kinds", () => {
   assert.equal(classifyHcError({ code: 1, stderr: "socket reset" }), "transient");
 });
 
-test("installBinary downloads verified 0.27.x, rejects bad SHA-512, and falls back offline across hc/agy/pi caches", async () => {
+test("installBinary downloads verified 0.28.x, rejects bad SHA-512, and falls back offline across hc/agy/pi caches", async () => {
   const home = await mkdtemp(join(tmpRoot, "home-install-"));
   const origHome = process.env.HOME;
   const origUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   try {
-    const pkg4 = await makeTarball(tmpRoot, "0.27.4", "bin-0.27.4");
-    const pkg5 = await makeTarball(tmpRoot, "0.27.5", "bin-0.27.5");
-    const url4 = "https://fixtures.invalid/0.27.4.tgz";
-    const url5 = "https://fixtures.invalid/0.27.5.tgz";
+    const pkg4 = await makeTarball(tmpRoot, "0.28.4", "bin-0.28.4");
+    const pkg5 = await makeTarball(tmpRoot, "0.28.5", "bin-0.28.5");
+    const url4 = "https://fixtures.invalid/0.28.4.tgz";
+    const url5 = "https://fixtures.invalid/0.28.5.tgz";
 
     let mode = "online";
     mock.method(globalThis, "fetch", async url => {
@@ -276,14 +276,14 @@ test("installBinary downloads verified 0.27.x, rejects bad SHA-512, and falls ba
       if (url === `https://registry.npmjs.org/@letmeknow/${TARGET}`) {
         if (mode === "bad-integrity") {
           return Response.json({
-            versions: { "0.27.5": { dist: { tarball: url5, integrity: "sha512-BAD" } } },
+            versions: { "0.28.5": { dist: { tarball: url5, integrity: "sha512-BAD" } } },
           });
         }
         return Response.json({
           versions: {
             "0.25.9": { dist: { tarball: url4, integrity: pkg4.integrity } },
-            "0.27.4": { dist: { tarball: url4, integrity: pkg4.integrity } },
-            "0.27.0": { dist: { tarball: url5, integrity: pkg5.integrity } },
+            "0.28.4": { dist: { tarball: url4, integrity: pkg4.integrity } },
+            "0.28.0": { dist: { tarball: url5, integrity: pkg5.integrity } },
           },
         });
       }
@@ -292,30 +292,30 @@ test("installBinary downloads verified 0.27.x, rejects bad SHA-512, and falls ba
       throw new Error(`unexpected url ${url}`);
     });
 
-    // Online downloads verified 0.27.4 into ~/.cache/hc-letmeknow
+    // Online downloads verified 0.28.4 into ~/.cache/hc-letmeknow
     const bin4 = await installBinary();
-    assert.equal(bin4, join(home, ".cache", "hc-letmeknow", TARGET, "0.27.4", "bin", EXECUTABLE));
-    assert.equal(await readFile(bin4, "utf8"), "bin-0.27.4");
+    assert.equal(bin4, join(home, ".cache", "hc-letmeknow", TARGET, "0.28.4", "bin", EXECUTABLE));
+    assert.equal(await readFile(bin4, "utf8"), "bin-0.28.4");
 
     // Bad SHA-512 integrity rejects without falling back
     mode = "bad-integrity";
     await assert.rejects(() => installBinary(), /does not match its integrity/);
 
-    // Offline picks highest across hc-letmeknow (0.27.4), agy-letmeknow (0.27.5), pi-letmeknow (0.27.6)
-    const agyDir = join(home, ".cache", "agy-letmeknow", TARGET, "0.27.5", "bin");
-    const piDir = join(home, ".cache", "pi-letmeknow", TARGET, "0.27.6", "bin");
+    // Offline picks highest across hc-letmeknow (0.28.4), agy-letmeknow (0.28.5), pi-letmeknow (0.28.6)
+    const agyDir = join(home, ".cache", "agy-letmeknow", TARGET, "0.28.5", "bin");
+    const piDir = join(home, ".cache", "pi-letmeknow", TARGET, "0.28.6", "bin");
     await mkdir(agyDir, { recursive: true });
     await mkdir(piDir, { recursive: true });
-    await writeFile(join(agyDir, EXECUTABLE), "bin-0.27.5", { mode: 0o755 });
+    await writeFile(join(agyDir, EXECUTABLE), "bin-0.28.5", { mode: 0o755 });
     const piBin = join(piDir, EXECUTABLE);
-    await writeFile(piBin, "bin-0.27.6", { mode: 0o755 });
+    await writeFile(piBin, "bin-0.28.6", { mode: 0o755 });
 
     mode = "offline";
     const warnings = [];
     const offlineBin = await installBinary(w => warnings.push(w));
     assert.equal(offlineBin, piBin);
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /running cached 0\.27\.6/);
+    assert.match(warnings[0], /running cached 0\.28\.6/);
   } finally {
     mock.restoreAll();
     if (origHome === undefined) delete process.env.HOME;

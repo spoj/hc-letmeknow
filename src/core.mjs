@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-export const MINOR = "0.27";
+export const MINOR = "0.28";
 export const TARGET = `${process.platform}-${process.arch}`;
 export const EXECUTABLE = process.platform === "win32" ? "letmeknow.exe" : "letmeknow";
 export const INVITE_WAIT_MS = 180_000;
