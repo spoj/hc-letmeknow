@@ -85,6 +85,7 @@ async function createFakeEnv(name) {
   await writeFile(hcControlFile, JSON.stringify({
     terminalState: "live",
     terminalStatus: null,
+    terminalLabels: {},
     sendResponses: [], // queue of { code, kind, message } or "ok"
     dropEventsOnce: false,
     runExitCode: 0,
@@ -137,6 +138,7 @@ if (sub === "get") {
     address: tid,
     state: ctl.terminalState || "live",
     status: ctl.terminalStatus ? { state: ctl.terminalStatus } : null,
+    labels: ctl.terminalLabels || {},
   }) + "\\n");
   process.exit(0);
 }
@@ -162,6 +164,7 @@ if (sub === "events") {
       address: tid,
       state: ctl.terminalState || "live",
       status: ctl.terminalStatus ? { state: ctl.terminalStatus } : null,
+      labels: ctl.terminalLabels || {},
     }],
   }) + "\\n");
   if (ctl.dropEventsOnce) {
@@ -633,6 +636,9 @@ test("hc-lmk in-place mode inside hc wraps command, mirrors exit code, and stops
   // Sidecar stopped and term-t88.json cleaned up before hc-lmk returned
   const termFile = join(fx.home, ".local", "state", "hc-letmeknow", "term-t88.json");
   assert.equal(existsSync(termFile), false);
+  const hcCalls = await fx.readHcCalls();
+  assert.ok(hcCalls.some(c => c.args[0] === "label" && c.args[1] === "t88" && c.args[2] === "lmk=fffffffffffffff1"));
+  assert.ok(hcCalls.some(c => c.args[0] === "label" && c.args[1] === "t88" && c.args[2] === "lmk="));
 });
 
 test("sidecar boot gate (OSC 7501), inline vs inbox spill, blocked retry, reconnect, and unexpected letmeknow exit", async () => {
@@ -1203,4 +1209,118 @@ test("sidecar --keep-ipc shuts down cleanly on IPC disconnect (simulating abrupt
   sidecar.disconnect();
   assert.equal(await exitPromise, 0);
   assert.equal(existsSync(termFile), false);
+});
+
+test("sidecar mirrors hc labels.where to letmeknow intro when --intro is unset, respects explicit --intro, and skips lmk= clear if state was taken over", async () => {
+  const fx = await createFakeEnv("where-intro-mirror");
+  await fx.setHcControl({
+    terminalState: "live",
+    terminalStatus: "idle",
+    terminalLabels: { where: "rf ap pilot" },
+  });
+
+  const readyFile = join(fx.work, "ready.json");
+  const encoded = encodeExecOpts({
+    joinSpecified: true,
+    join: ["grp_alpha"],
+    attachSpecified: true,
+    attach: "",
+    readyFile,
+    hc: fx.fakeHcPath,
+    letmeknowBin: fx.fakeLmkPath,
+    bootFallbackMs: 200,
+  });
+
+  const sidecar = spawn(process.execPath, [SIDECAR, "--opts", encoded, "--terminal", "t91", "--keep-ipc"], {
+    env: homeEnv(fx.home, { HC_LETMEKNOW_POLL_MS: "60000" }),
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
+  spawnedChildren.push(sidecar);
+  const msg = await new Promise((resolve, reject) => {
+    sidecar.once("message", resolve);
+    sidecar.once("error", reject);
+  });
+  assert.equal(msg.ok, true);
+
+  await waitFor(() => existsSync(readyFile), 5000, "ready file");
+
+  // 1. Initial labels.where in snapshot mirrors to letmeknow intro after group join.
+  await waitFor(async () => {
+    const calls = await fx.readLmkCalls();
+    return calls.some(c => c.args?.includes("intro") && c.args?.includes("rf ap pilot"));
+  }, 5000, "initial where -> intro");
+
+  // 2. Live labels event updates intro.
+  await fx.emitHcEvent({
+    jsonrpc: "2.0",
+    method: "event",
+    params: { seq: 2, terminal: "t91", type: "labels", data: { labels: { where: "rf ap v2", lmk: msg.fp } } },
+  });
+  await waitFor(async () => {
+    const calls = await fx.readLmkCalls();
+    return calls.some(c => c.args?.includes("intro") && c.args?.includes("rf ap v2"));
+  }, 5000, "updated where -> intro");
+
+  // 3. Clearing where clears intro (calls intro with no text arg).
+  await fx.emitHcEvent({
+    jsonrpc: "2.0",
+    method: "event",
+    params: { seq: 3, terminal: "t91", type: "labels", data: { labels: { lmk: msg.fp } } },
+  });
+  await waitFor(async () => {
+    const calls = await fx.readLmkCalls();
+    return calls.some(c => Array.isArray(c.args) && c.args.at(-3) === "intro" && c.args.at(-2) === "--group" && c.args.at(-1) === "grp_alpha");
+  }, 5000, "cleared where -> clear intro");
+
+  // 4. If another sidecar takes over term-t91.json, shutting down this sidecar must NOT clear lmk=.
+  const termFile = join(fx.home, ".local", "state", "hc-letmeknow", "term-t91.json");
+  await writeFile(termFile, JSON.stringify({ fp: "otherfp", sidecarPid: 999999 }) + "\n");
+  const exitPromise = new Promise(resolve => sidecar.once("exit", code => resolve(code)));
+  sidecar.send({ type: "shutdown" });
+  assert.equal(await exitPromise, 0);
+  const hcCalls = await fx.readHcCalls();
+  assert.equal(hcCalls.some(c => c.args[0] === "label" && c.args[1] === "t91" && c.args[2] === "lmk="), false);
+  assert.equal(existsSync(termFile), true);
+
+  // 5. Explicit --intro disables auto-mirroring of labels.where.
+  const fx2 = await createFakeEnv("explicit-intro-wins");
+  await fx2.setHcControl({
+    terminalState: "live",
+    terminalStatus: "idle",
+    terminalLabels: { where: "should-be-ignored" },
+  });
+  const ready2 = join(fx2.work, "ready2.json");
+  const enc2 = encodeExecOpts({
+    joinSpecified: true,
+    join: ["grp_alpha"],
+    attachSpecified: true,
+    attach: "",
+    readyFile: ready2,
+    intro: "manual intro",
+    hc: fx2.fakeHcPath,
+    letmeknowBin: fx2.fakeLmkPath,
+    bootFallbackMs: 200,
+  });
+  const s2 = spawn(process.execPath, [SIDECAR, "--opts", enc2, "--terminal", "t92", "--keep-ipc"], {
+    env: homeEnv(fx2.home, { HC_LETMEKNOW_POLL_MS: "60000" }),
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
+  spawnedChildren.push(s2);
+  await new Promise((resolve, reject) => {
+    s2.once("message", resolve);
+    s2.once("error", reject);
+  });
+  await waitFor(() => existsSync(ready2), 5000, "ready2");
+  await fx2.emitHcEvent({
+    jsonrpc: "2.0",
+    method: "event",
+    params: { seq: 2, terminal: "t92", type: "labels", data: { labels: { where: "still-ignored" } } },
+  });
+  await new Promise(r => setTimeout(r, 150));
+  const lmkCalls2 = (await fx2.readLmkCalls()).filter(c => c.args?.includes("intro"));
+  assert.equal(lmkCalls2.length, 1);
+  assert.ok(lmkCalls2[0].args.includes("manual intro"));
+  const s2Exit = new Promise(resolve => s2.once("exit", code => resolve(code)));
+  s2.send({ type: "shutdown" });
+  assert.equal(await s2Exit, 0);
 });

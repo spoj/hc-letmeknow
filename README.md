@@ -91,7 +91,7 @@ Inside an `hc-lmk` terminal, run `lmk <args...>` to execute commands against the
 2. **`src/sidecar.mjs`**:
    - Downloads & SHA-512 verifies the latest `0.28.x` `@letmeknow/<platform>-<arch>` into `~/.cache/hc-letmeknow/`, falling back offline to `~/.cache/{hc,agy,pi}-letmeknow`.
    - Starts session with priority `--session` / `--key` -> `attach` -> fresh `listen`.
-   - Writes `~/.local/state/hc-letmeknow/term-<HC_TERMINAL_ID>.json` (`0600`), sets `hc label <id> lmk=<fp>` (best-effort), joins groups via local siblings (180s timeout), optionally runs `intro`, and writes `--ready-file` atomically.
+   - Writes `~/.local/state/hc-letmeknow/term-<HC_TERMINAL_ID>.json` (`0600`), sets `hc label <id> lmk=<fp>` (re-applied on reconnect and cleared with `lmk=` on clean exit while the terminal is still alive), joins groups via local siblings (180s timeout), runs `--intro` (or mirrors `hc` `labels.where` to `letmeknow intro` when `--intro` is unset), and writes `--ready-file` atomically.
    - Follows `hc events --json --terminal <id>` (with reconnect & `hc get` check) and watches the target PID.
    - Holds inbound events during boot until first OSC 7501 `idle`/`done`/`working` status or `bootFallbackMs`.
    - Coalesces events for 2s (12 KiB line cap, 50 KB / 2000 line batch cap), delivering guaranteed single-line pastes via `hc send --json [--if idle]`. Single events `<= inlineBytes` are inlined (with `session`/`log` hint on first delivery); larger or multi-event batches spill atomically (`0600`) to `~/.local/state/hc-letmeknow/inbox/<fp>/<seq>.jsonl` with a 1-line pointer.

@@ -112,6 +112,12 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
   let log = "";
   let attached = false;
   let activeGroups = [];
+  let labeledFp = "";
+  let terminalGone = false;
+  let joinedReady = false;
+  let desiredAutoIntro;
+  let lastMirroredIntro;
+  let introSyncing = false;
 
   let bootReady = false;
   let terminalStatus = null;
@@ -152,14 +158,96 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
     sendIpcOnce(payload, { keepIpc: keepIpc && payload?.ok === true });
   };
 
+  const ownsTermState = () => {
+    try {
+      if (!existsSync(statePath)) return false;
+      const cur = JSON.parse(readFileSync(statePath, "utf8"));
+      return cur?.sidecarPid === process.pid;
+    } catch {
+      return false;
+    }
+  };
+
   const cleanupOwnStateFile = () => {
     try {
-      if (!existsSync(statePath)) return;
-      const cur = JSON.parse(readFileSync(statePath, "utf8"));
-      if (cur?.sidecarPid === process.pid) {
+      if (ownsTermState()) {
         rmSync(statePath, { force: true });
       }
     } catch {}
+  };
+
+  const setLmkLabel = (nextFp) => {
+    if (!nextFp || shuttingDown || terminalGone) return;
+    labeledFp = nextFp;
+    void execFileCommand(cfg.hcBin, ["label", terminalId, `lmk=${nextFp}`], {
+      env: childEnv,
+      timeout: 10_000,
+      windowsHide: true,
+    }).catch(() => {});
+  };
+
+  const normalizeAutoIntro = (raw) => {
+    if (typeof raw !== "string") return "";
+    return sanitizeSingleLine(raw).replace(/\s+/g, " ").trim().slice(0, 120);
+  };
+
+  const pushIntro = async (text, { collectWarnings = false } = {}) => {
+    if (shuttingDown || !fp || !bin) return false;
+    const textArgs = text ? (text.startsWith("-") ? ["--", text] : [text]) : [];
+    if (activeGroups.length > 0) {
+      let allOk = true;
+      for (const group of activeGroups) {
+        if (shuttingDown) return false;
+        try {
+          await lmkJson(bin, ["--session", fp, "intro", "--group", group, ...textArgs], childEnv, 30_000);
+        } catch (err) {
+          allOk = false;
+          if (collectWarnings) {
+            warnings.push(`letmeknow: intro failed for ${group}: ${err.stderr?.trim() || err.message}`);
+          }
+        }
+      }
+      return allOk;
+    }
+    try {
+      await lmkJson(bin, ["--session", fp, "intro", ...textArgs], childEnv, 30_000);
+      return true;
+    } catch (err) {
+      if (collectWarnings) {
+        warnings.push(`letmeknow: intro failed: ${err.stderr?.trim() || err.message}`);
+      }
+      return false;
+    }
+  };
+
+  const syncAutoIntro = async () => {
+    if (cfg.intro || !joinedReady || shuttingDown || !fp || introSyncing) return;
+    introSyncing = true;
+    try {
+      while (!shuttingDown && fp && desiredAutoIntro !== undefined) {
+        const target = desiredAutoIntro;
+        if (target === lastMirroredIntro) break;
+        if (target === "" && lastMirroredIntro === undefined) break;
+        const ok = await pushIntro(target, { collectWarnings: false });
+        if (!ok) break;
+        lastMirroredIntro = target;
+      }
+    } finally {
+      introSyncing = false;
+    }
+  };
+
+  const onTerminalLabels = (labels) => {
+    if (cfg.intro || !labels || typeof labels !== "object") return;
+    const next = normalizeAutoIntro(labels.where);
+    if (next) {
+      desiredAutoIntro = next;
+    } else if (lastMirroredIntro !== undefined || desiredAutoIntro) {
+      desiredAutoIntro = "";
+    } else {
+      return;
+    }
+    void syncAutoIntro();
   };
 
   const cleanupErrLog = () => {
@@ -178,9 +266,17 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
     clearTimeout(retryTimer);
     clearTimeout(reconnectTimer);
     stop.abort();
+    const shouldClearLabel = Boolean(labeledFp && !terminalGone && ownsTermState());
     await Promise.all([
       killChildCleanly(eventsChild, 1000).catch(() => {}),
       killChildCleanly(listenChild, 2000).catch(() => {}),
+      shouldClearLabel
+        ? execFileCommand(cfg.hcBin, ["label", terminalId, "lmk="], {
+            env: childEnv,
+            timeout: 1500,
+            windowsHide: true,
+          }).catch(() => {})
+        : Promise.resolve(),
     ]);
     cleanupOwnStateFile();
     if (exitCode === 0) cleanupErrLog();
@@ -262,13 +358,15 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
       });
       const info = JSON.parse(stdout);
       if (info?.state === "finished") {
+        terminalGone = true;
         void shutdown(0);
         return { alive: false, status: null };
       }
-      return { alive: true, status: info?.status?.state ?? null };
+      return { alive: true, status: info?.status?.state ?? null, labels: info?.labels };
     } catch (err) {
       const kind = classifyHcError(err);
       if (kind === "not_found" || kind === "finished") {
+        terminalGone = true;
         void shutdown(0);
         return { alive: false, status: null };
       }
@@ -343,6 +441,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
         if (shuttingDown) return;
         const kind = classifyHcError(err);
         if (kind === "not_found" || kind === "finished") {
+          terminalGone = true;
           void shutdown(0);
           return;
         }
@@ -437,6 +536,9 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
   const checkTerminalAlive = async () => {
     const live = await queryTerminal();
     if (!live.alive) return false;
+    if (live.labels) {
+      onTerminalLabels(live.labels);
+    }
     if (live.status !== undefined) {
       onTerminalStatus(live.status);
     }
@@ -464,8 +566,12 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
         return;
       }
       if (term.state === "finished") {
+        terminalGone = true;
         void shutdown(0);
         return;
+      }
+      if (term.labels) {
+        onTerminalLabels(term.labels);
       }
       if (term.status?.state !== undefined) {
         onTerminalStatus(term.status.state);
@@ -481,7 +587,12 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
     if (msg.method === "event" && msg.params) {
       const { type, data } = msg.params;
       if (type === "finished" || type === "removed") {
+        terminalGone = true;
         void shutdown(0);
+        return;
+      }
+      if (type === "labels") {
+        onTerminalLabels(data?.labels);
         return;
       }
       if (type === "status") {
@@ -521,6 +632,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
       const errLike = { code, stderr: stderrBuf };
       const kind = classifyHcError(errLike);
       if (kind === "not_found" || kind === "finished") {
+        terminalGone = true;
         void shutdown(0);
         return;
       }
@@ -602,6 +714,9 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
           }
           if (cfg.key) void saveSessionFp(cfg.key, fp).catch(() => {});
           void writeTermState().catch(() => {});
+          setLmkLabel(fp);
+          lastMirroredIntro = undefined;
+          void syncAutoIntro();
         });
       });
 
@@ -644,11 +759,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
     startHcEvents();
 
     // Best-effort hc label lmk=<fp>.
-    void execFileCommand(cfg.hcBin, ["label", terminalId, `lmk=${fp}`], {
-      env: childEnv,
-      timeout: 10_000,
-      windowsHide: true,
-    }).catch(() => {});
+    setLmkLabel(fp);
 
     let joinError;
     try {
@@ -663,22 +774,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
     if (shuttingDown) return;
 
     if (cfg.intro && !joinError) {
-      if (activeGroups.length > 0) {
-        for (const group of activeGroups) {
-          if (shuttingDown) return;
-          try {
-            await lmkJson(bin, ["--session", fp, "intro", "--group", group, cfg.intro], childEnv, 30_000);
-          } catch (err) {
-            warnings.push(`letmeknow: intro failed for ${group}: ${err.stderr?.trim() || err.message}`);
-          }
-        }
-      } else {
-        try {
-          await lmkJson(bin, ["--session", fp, "intro", cfg.intro], childEnv, 30_000);
-        } catch (err) {
-          warnings.push(`letmeknow: intro failed: ${err.stderr?.trim() || err.message}`);
-        }
-      }
+      await pushIntro(cfg.intro, { collectWarnings: true });
     }
     if (shuttingDown) return;
 
@@ -688,6 +784,8 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
       await emitReadyFile({ fp, groups: [], warnings, error: joinError.message });
     } else {
       await emitReadyFile({ fp, groups: activeGroups, warnings });
+      joinedReady = true;
+      void syncAutoIntro();
     }
   } catch (err) {
     console.error(`hc-letmeknow sidecar error: ${err.message}`);
