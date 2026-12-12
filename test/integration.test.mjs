@@ -1054,6 +1054,7 @@ test("hc-lmk _exec (Windows/remote inner path) boots concurrently with slow join
   const reportFile = join(fx.work, "child-report.json");
   const releaseFile = join(fx.work, "release.flag");
   const encoded = encodeExecOpts({
+    replaces: { bin: fx.fakeLmkPath, fp: "deadbeef00000001" },
     joinSpecified: true,
     join: ["grp_alpha"],
     attachSpecified: true,
@@ -1143,6 +1144,20 @@ test("hc-lmk _exec (Windows/remote inner path) boots concurrently with slow join
     stdin: "hello-win",
     hadLmkSession: false,
   });
+
+  for (const [inherited, expected] of [
+    ["deadbeef00000001", termState.fp],
+    ["deadbeef00000002", "deadbeef00000002"],
+  ]) {
+    const handover = await runNodeScript(LMK_BIN, ["echo", "handover"], {
+      env: homeEnv(fx.home, {
+        HC_TERMINAL_ID: "t71", LETMEKNOW_BIN: fx.fakeLmkPath, LETMEKNOW_SESSION: inherited,
+      }),
+      input: "probe",
+    });
+    assert.equal(handover.code, 0, handover.stderr);
+    assert.equal(JSON.parse(handover.stdout).session, expected);
+  }
 
   // Release child -> hc-lmk _exec sends IPC shutdown -> sidecar exits cleanly well under 60s poll interval
   const exitPromise = new Promise(resolve => proc.once("exit", code => resolve(code)));

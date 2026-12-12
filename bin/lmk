@@ -5,10 +5,8 @@ import { isAlive, isMainModule, spawnCommand, stripEnvVar, termStatePath } from 
 export function resolveSessionTarget(env = process.env) {
   let bin = env.LETMEKNOW_BIN || "";
   let fp = env.LETMEKNOW_SESSION || "";
-  if (bin && fp) {
-    return { bin, fp, source: "env" };
-  }
-
+  const inherited = bin && fp ? { bin, fp, source: "env" } : null;
+  if (inherited && fp.includes("/")) return inherited;
   const terminalId = env.HC_TERMINAL_ID;
   if (terminalId) {
     const file = termStatePath(terminalId);
@@ -20,15 +18,21 @@ export function resolveSessionTarget(env = process.env) {
         state = null;
       }
       if (state && (state.sidecarPid === undefined || isAlive(state.sidecarPid))) {
-        bin = bin || state.bin || "";
-        fp = fp || state.fp || "";
+        // A running agent inherits its original environment for its entire life.
+        // A replacement listener can take over that exact terminal and identity.
+        const replaces = state.replaces;
+        const handover = state.terminalId === terminalId && state.sidecarPid &&
+          replaces?.fp && replaces.bin && (!fp || replaces.fp === fp) && (!bin || replaces.bin === bin);
+        if (inherited && !handover) return inherited;
+        bin = handover ? state.bin : bin || state.bin;
+        fp = handover ? state.fp : fp || state.fp;
         if (bin && fp) {
           return { bin, fp, ...(state.home ? { home: state.home } : {}), source: "state" };
         }
       }
     }
   }
-  return null;
+  return inherited;
 }
 
 async function main() {

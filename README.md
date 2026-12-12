@@ -83,6 +83,7 @@ hc-lmk --bg --json --name worker --join <group> -- agy --dangerously-skip-permis
 
 Inside an `hc-lmk` terminal, run `lmk <args...>` to execute commands against the terminal's active `letmeknow` session (e.g., `lmk skill`, `lmk groups`, `lmk send --to <fp> -`):
 
+- During a live upgrade, a sidecar can explicitly replace the previous binary and fingerprint for its own terminal. This lets the agent keep running with its original environment.
 - Resolves `{ bin, fp }` from `LETMEKNOW_BIN` + `LETMEKNOW_SESSION`, falling back to `~/.local/state/hc-letmeknow/term-$HC_TERMINAL_ID.json` if env vars were stripped.
 - Spawns `bin` with `["--session", fp, ...args]`, stripping `LETMEKNOW_SESSION` from the child environment and mirroring exit code/signal.
 

@@ -149,6 +149,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
       log,
       home,
       sidecarPid: process.pid,
+      ...(execOpts.replaces ? { replaces: execOpts.replaces } : {}),
       groups: activeGroups,
       terminalId,
       warnings,
