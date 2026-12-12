@@ -41,7 +41,7 @@ Alternatively, run `npm link` from the repository directory.
 
 ## Usage
 
-0.29 gives each terminal a temporary device/route address. Enroll the home once. `--join` checks that enrollment without inviting another member. Use `--keep` or `--key` for a resumable address. `--lmk-home <path>` selects an independent device for both the listener and agent commands.
+0.29 gives each terminal a temporary device/route address. Enroll the home once. `--join` checks that enrollment without inviting another member. Use `--keep-route` or `--key` for a resumable address. `--lmk-home <path>` selects an independent device for both the listener and agent commands.
 
 
 ### Outer launcher: `hc-lmk`

@@ -332,8 +332,9 @@ export function parseCliArgs(argv) {
       case "--lmk-home":
         result.lmkHome = takeValue(flag, inlineVal);
         break;
-      case "--keep":
-        result.keep = true;
+      case "--keep-route":
+        assertNoValue();
+        result.keepRoute = true;
         break;
       case "--key":
         result.key = takeValue(flag, inlineVal);
@@ -435,7 +436,7 @@ export function extractExecOpts(parsed, { isRemote = false, baseCwd = process.cw
   }
   if (parsed.session !== undefined) opts.session = parsed.session;
   if (parsed.lmkHome !== undefined) opts.lmkHome = resolveLocal(parsed.lmkHome);
-  if (parsed.keep) opts.keep = true;
+  if (parsed.keepRoute) opts.keep = true;
   if (parsed.key !== undefined) opts.key = parsed.key;
   if (parsed.readyFile !== undefined) opts.readyFile = resolveLocal(parsed.readyFile);
   if (parsed.deliver !== undefined) opts.deliver = parsed.deliver;
@@ -909,7 +910,7 @@ letmeknow options:
   --attach <fp>            Attach to an existing detached session ("" disables)
   --session <fp>           Resume a saved letmeknow session fingerprint
   --lmk-home <path>        Isolate this device and its rooms
-  --keep                   Retain this route on exit
+  --keep-route             Retain this route on exit
   --key <name>             Persist and resume session fingerprint under this key
   --ready-file <path>      Write atomic JSON { fp, groups, warnings } or { error }
   --deliver <always|idle>  Delivery mode (default: always; idle adds --if idle)

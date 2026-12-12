@@ -519,3 +519,12 @@ test("stripEnvVar, isMainModule, and renameWithRetry handle Windows semantics cl
   );
   assert.equal(enoentAttempts, 1);
 });
+
+test("retaining the route is independent of hc terminal retention", () => {
+  const route = parseCliArgs(["--keep-route", "bash"]);
+  assert.equal(extractExecOpts(route).keep, true);
+  assert.equal(hasNewTerminalFlags(route), false);
+  const terminal = parseCliArgs(["--keep", "bash"]);
+  assert.equal(extractExecOpts(terminal).keep, undefined);
+  assert.equal(hasNewTerminalFlags(terminal), true);
+});
