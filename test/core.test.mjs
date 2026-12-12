@@ -258,17 +258,17 @@ test("classifyHcError recognizes exit codes and JSON error kinds", () => {
   assert.equal(classifyHcError({ code: 1, stderr: "socket reset" }), "transient");
 });
 
-test("installBinary downloads verified 0.28.x, rejects bad SHA-512, and falls back offline across hc/agy/pi caches", async () => {
+test("installBinary downloads verified 0.29.x, rejects bad SHA-512, and falls back offline across hc/agy/pi caches", async () => {
   const home = await mkdtemp(join(tmpRoot, "home-install-"));
   const origHome = process.env.HOME;
   const origUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   try {
-    const pkg4 = await makeTarball(tmpRoot, "0.28.4", "bin-0.28.4");
-    const pkg5 = await makeTarball(tmpRoot, "0.28.5", "bin-0.28.5");
-    const url4 = "https://fixtures.invalid/0.28.4.tgz";
-    const url5 = "https://fixtures.invalid/0.28.5.tgz";
+    const pkg4 = await makeTarball(tmpRoot, "0.29.4", "bin-0.29.4");
+    const pkg5 = await makeTarball(tmpRoot, "0.29.5", "bin-0.29.5");
+    const url4 = "https://fixtures.invalid/0.29.4.tgz";
+    const url5 = "https://fixtures.invalid/0.29.5.tgz";
 
     let mode = "online";
     mock.method(globalThis, "fetch", async url => {
@@ -276,14 +276,14 @@ test("installBinary downloads verified 0.28.x, rejects bad SHA-512, and falls ba
       if (url === `https://registry.npmjs.org/@letmeknow/${TARGET}`) {
         if (mode === "bad-integrity") {
           return Response.json({
-            versions: { "0.28.5": { dist: { tarball: url5, integrity: "sha512-BAD" } } },
+            versions: { "0.29.5": { dist: { tarball: url5, integrity: "sha512-BAD" } } },
           });
         }
         return Response.json({
           versions: {
             "0.25.9": { dist: { tarball: url4, integrity: pkg4.integrity } },
-            "0.28.4": { dist: { tarball: url4, integrity: pkg4.integrity } },
-            "0.28.0": { dist: { tarball: url5, integrity: pkg5.integrity } },
+            "0.29.4": { dist: { tarball: url4, integrity: pkg4.integrity } },
+            "0.29.0": { dist: { tarball: url5, integrity: pkg5.integrity } },
           },
         });
       }
@@ -292,30 +292,30 @@ test("installBinary downloads verified 0.28.x, rejects bad SHA-512, and falls ba
       throw new Error(`unexpected url ${url}`);
     });
 
-    // Online downloads verified 0.28.4 into ~/.cache/hc-letmeknow
+    // Online downloads verified 0.29.4 into ~/.cache/hc-letmeknow
     const bin4 = await installBinary();
-    assert.equal(bin4, join(home, ".cache", "hc-letmeknow", TARGET, "0.28.4", "bin", EXECUTABLE));
-    assert.equal(await readFile(bin4, "utf8"), "bin-0.28.4");
+    assert.equal(bin4, join(home, ".cache", "hc-letmeknow", TARGET, "0.29.4", "bin", EXECUTABLE));
+    assert.equal(await readFile(bin4, "utf8"), "bin-0.29.4");
 
     // Bad SHA-512 integrity rejects without falling back
     mode = "bad-integrity";
     await assert.rejects(() => installBinary(), /does not match its integrity/);
 
-    // Offline picks highest across hc-letmeknow (0.28.4), agy-letmeknow (0.28.5), pi-letmeknow (0.28.6)
-    const agyDir = join(home, ".cache", "agy-letmeknow", TARGET, "0.28.5", "bin");
-    const piDir = join(home, ".cache", "pi-letmeknow", TARGET, "0.28.6", "bin");
+    // Offline picks highest across hc-letmeknow (0.29.4), agy-letmeknow (0.29.5), pi-letmeknow (0.29.6)
+    const agyDir = join(home, ".cache", "agy-letmeknow", TARGET, "0.29.5", "bin");
+    const piDir = join(home, ".cache", "pi-letmeknow", TARGET, "0.29.6", "bin");
     await mkdir(agyDir, { recursive: true });
     await mkdir(piDir, { recursive: true });
-    await writeFile(join(agyDir, EXECUTABLE), "bin-0.28.5", { mode: 0o755 });
+    await writeFile(join(agyDir, EXECUTABLE), "bin-0.29.5", { mode: 0o755 });
     const piBin = join(piDir, EXECUTABLE);
-    await writeFile(piBin, "bin-0.28.6", { mode: 0o755 });
+    await writeFile(piBin, "bin-0.29.6", { mode: 0o755 });
 
     mode = "offline";
     const warnings = [];
     const offlineBin = await installBinary(w => warnings.push(w));
     assert.equal(offlineBin, piBin);
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /running cached 0\.28\.6/);
+    assert.match(warnings[0], /running cached 0\.29\.6/);
   } finally {
     mock.restoreAll();
     if (origHome === undefined) delete process.env.HOME;
@@ -325,61 +325,18 @@ test("installBinary downloads verified 0.28.x, rejects bad SHA-512, and falls ba
   }
 });
 
-test("joinListed starts a stopped sibling temporarily, invites, joins, and stops it cleanly", async () => {
-  const work = await mkdtemp(join(tmpRoot, "join-sib-"));
-  const logFile = join(work, "sib.jsonl");
-  const isWin = process.platform === "win32";
-  const scriptBin = join(work, isWin ? "fake-letmeknow.mjs" : EXECUTABLE);
-  const fakeBin = isWin ? join(work, "fake-letmeknow.cmd") : scriptBin;
-  await writeFile(
-    scriptBin,
-    `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
-const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + "\\n");
-if (args[0] === "sessions") {
-  process.stdout.write(JSON.stringify({ sessions: [
-    { fp: "stoppedsib000001", running: false, groups: ["grp_stopped"] },
-    { fp: "newsession000001", running: true, groups: [] },
-  ] }) + "\\n");
-  process.exit(0);
-}
-if (args[0] === "--session" && args[2] === "listen") {
-  process.stdout.write(JSON.stringify({ type: "ready", fp: args[1], bin: ${JSON.stringify(fakeBin)} }) + "\\n");
-  const iv = setInterval(() => {}, 1000);
-  process.on("SIGTERM", () => {
-    clearInterval(iv);
-    appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(["stopped", args[1]]) + "\\n");
-    process.exit(0);
-  });
-}
-if (args[0] === "--session" && args[2] === "invite") {
-  process.stdout.write(JSON.stringify({ link: "https://letmeknow.dev/i/from-stopped" }) + "\\n");
-  process.exit(0);
-}
-if (args[0] === "--session" && args[2] === "join") {
-  process.stdout.write(JSON.stringify({ joined: "grp_stopped" }) + "\\n");
-  process.exit(0);
-}
-`,
-    { mode: 0o755 }
-  );
-  if (isWin) {
-    await writeFile(fakeBin, `@echo off\r\n"${process.execPath}" "${scriptBin}" %*\r\n`);
-  } else {
-    await chmod(scriptBin, 0o755);
-  }
-
-  const ac = new AbortController();
-  const res = await joinListed(fakeBin, "newsession000001", ["grp_stopped", "grp_missing"], ac.signal, process.env);
-  assert.deepEqual(res.joined, ["grp_stopped"]);
-  assert.equal(res.warnings.length, 1);
-  assert.match(res.warnings[0], /cannot join grp_missing/);
-
-  if (!isWin) {
-    const lines = (await readFile(logFile, "utf8")).trim().split("\n").map(l => JSON.parse(l));
-    assert.ok(lines.some(l => l[0] === "stopped" && l[1] === "stoppedsib000001"));
-  }
+test("joinListed checks device enrollment without inviting a sibling", async () => {
+  const tmp = await mkdtemp(join(tmpdir(), "hc-device-"));
+  try {
+    const fake = join(tmp, "fake-lmk");
+    await writeFile(fake, `#!/usr/bin/env node
+if (process.argv.slice(2).join(" ") !== "sessions") process.exit(9);
+console.log(JSON.stringify({sessions:[{fp:"dev/route",groups:["enrolled"]},{fp:"other",groups:["absent"]}]}));
+`, { mode: 0o755 });
+    const result = await joinListed(fake, "dev/route", ["enrolled", "absent"], new AbortController().signal, process.env);
+    assert.deepEqual(result.joined, ["enrolled"]);
+    assert.match(result.warnings[0], /not enrolled in absent/);
+  } finally { await rm(tmp, { recursive: true, force: true }); }
 });
 
 test("buildExecArgv picks node bin/hc-lmk _exec on win32, hc-lmk-exec on Unix, and remote hc-lmk _exec for --on", () => {

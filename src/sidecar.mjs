@@ -90,6 +90,8 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
   const hcSendTimeoutMs = Number(process.env.HC_LETMEKNOW_SEND_TIMEOUT_MS) || 90_000;
 
   const childEnv = stripEnvVar(process.env, "LETMEKNOW_SESSION");
+  if (cfg.lmkHome) childEnv.LETMEKNOW_HOME = cfg.lmkHome;
+  const home = childEnv.LETMEKNOW_HOME;
 
   const dir = stateDir();
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -145,6 +147,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
       fp,
       bin,
       log,
+      home,
       sidecarPid: process.pid,
       groups: activeGroups,
       terminalId,
@@ -737,7 +740,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
           warnings.push(`letmeknow: not attached to ${cfg.attach} (${err.message}); starting a new letmeknow session`);
         }
       }
-      await tryStart(["listen"]);
+      await tryStart(cfg.keep ? ["listen", "--keep"] : ["listen"]);
     };
 
     await startWithFallbacks();
@@ -749,7 +752,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
     await writeTermState();
 
     // Release prepare.mjs / in-place wrapper immediately so the harness boots concurrently with group join.
-    notifyIpc({ ok: true, fp, bin, log, sidecarPid: process.pid });
+    notifyIpc({ ok: true, fp, bin, log, home, sidecarPid: process.pid });
 
     // Start hc events + boot fallback timer right away so we never miss initial OSC 7501 status.
     bootTimer = setTimeout(() => {

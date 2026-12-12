@@ -23,7 +23,7 @@ export function resolveSessionTarget(env = process.env) {
         bin = bin || state.bin || "";
         fp = fp || state.fp || "";
         if (bin && fp) {
-          return { bin, fp, source: "state" };
+          return { bin, fp, ...(state.home ? { home: state.home } : {}), source: "state" };
         }
       }
     }
@@ -43,6 +43,7 @@ async function main() {
   }
 
   const childEnv = stripEnvVar(process.env, "LETMEKNOW_SESSION");
+  if (target.home) childEnv.LETMEKNOW_HOME = target.home;
   const onSigint = () => {};
   process.on("SIGINT", onSigint);
   const child = spawnCommand(target.bin, ["--session", target.fp, ...args], {

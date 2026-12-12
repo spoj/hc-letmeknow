@@ -4,14 +4,12 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve, win32 as win32Path } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-export const MINOR = "0.28";
+export const MINOR = "0.29";
 export const TARGET = `${process.platform}-${process.arch}`;
 export const EXECUTABLE = process.platform === "win32" ? "letmeknow.exe" : "letmeknow";
-export const INVITE_WAIT_MS = 180_000;
 export const DEFAULT_DEBOUNCE_MS = 2000;
 export const MAX_LINE_CHARS = 12 * 1024;
 export const MAX_BATCH_BYTES = 50 * 1024;
@@ -156,7 +154,7 @@ export function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
-export function buildEnvExports({ fp, bin, log }) {
+export function buildEnvExports({ fp, bin, log, home }) {
   const entries = [
     ["LETMEKNOW_SESSION", fp],
     ["LETMEKNOW_BIN", bin],
@@ -166,6 +164,7 @@ export function buildEnvExports({ fp, bin, log }) {
     ["CLAUDE_LETMEKNOW_DISABLE", "1"],
     ["AGY_CLI_OSC7501", "on"],
   ];
+  if (home) entries.push(["LETMEKNOW_HOME", home]);
   return entries;
 }
 
@@ -330,6 +329,12 @@ export function parseCliArgs(argv) {
       case "--session":
         result.session = takeValue(flag, inlineVal);
         break;
+      case "--lmk-home":
+        result.lmkHome = takeValue(flag, inlineVal);
+        break;
+      case "--keep":
+        result.keep = true;
+        break;
       case "--key":
         result.key = takeValue(flag, inlineVal);
         break;
@@ -429,6 +434,8 @@ export function extractExecOpts(parsed, { isRemote = false, baseCwd = process.cw
     opts.attach = parsed.attach;
   }
   if (parsed.session !== undefined) opts.session = parsed.session;
+  if (parsed.lmkHome !== undefined) opts.lmkHome = resolveLocal(parsed.lmkHome);
+  if (parsed.keep) opts.keep = true;
   if (parsed.key !== undefined) opts.key = parsed.key;
   if (parsed.readyFile !== undefined) opts.readyFile = resolveLocal(parsed.readyFile);
   if (parsed.deliver !== undefined) opts.deliver = parsed.deliver;
@@ -625,6 +632,8 @@ export function resolveSidecarConfig(execOpts, fileConfig = {}) {
     attach,
     session: execOpts.session || undefined,
     key: execOpts.key || undefined,
+    lmkHome: execOpts.lmkHome || fileConfig.lmkHome,
+    keep: Boolean(execOpts.keep || execOpts.key),
     readyFile: execOpts.readyFile || undefined,
     deliver,
     inlineBytes,
@@ -850,96 +859,17 @@ export async function lmkJson(executable, args, env, timeout = 0) {
   return JSON.parse((await execFileCommand(executable, args, { env, timeout, windowsHide: true })).stdout);
 }
 
-async function inviteFrom(executable, sibling, group, use, signal, env, inviteWaitMs = INVITE_WAIT_MS) {
-  const invite = async () =>
-    (await lmkJson(executable, ["--session", sibling.fp, "invite", "--group", group], env, inviteWaitMs)).link;
-  if (sibling.running) {
-    await use(await invite());
-    return;
-  }
-  const listen = spawnCommand(executable, ["--session", sibling.fp, "listen"], {
-    stdio: ["ignore", "pipe", "pipe"],
-    signal,
-    env,
-    windowsHide: true,
-  });
-  try {
-    await new Promise((resolveReady, rejectReady) => {
-      let errors = "";
-      let settled = false;
-      const done = (fn, val) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        fn(val);
-      };
-      listen.stderr.on("data", chunk => (errors = (errors + chunk).slice(-2000)));
-      listen.on("error", err => done(rejectReady, err));
-      listen.on("exit", code => done(rejectReady, new Error(`session ${sibling.fp} stopped (exit ${code}): ${errors.trim()}`)));
-      const timer = setTimeout(
-        () => done(rejectReady, new Error(`session ${sibling.fp} was not ready within ${inviteWaitMs / 1000} s`)),
-        inviteWaitMs
-      );
-      timer.unref();
-      createInterface({ input: listen.stdout }).on("line", line => {
-        try {
-          if (JSON.parse(line).type === "ready") done(resolveReady);
-        } catch {}
-      });
-    });
-    signal.throwIfAborted();
-    await use(await invite());
-  } finally {
-    await killChildCleanly(listen, 1500);
-  }
-}
-
-export async function joinListed(executable, fp, groups, signal, env, inviteWaitMs = INVITE_WAIT_MS) {
+// Routes inherit the device's memberships. An absent group requires one explicit
+// device enrollment by an authorized admin. No sibling can supply a new invite.
+export async function joinListed(executable, fp, groups, signal, env) {
   if (!groups.length) return { joined: [], warnings: [] };
-  const { sessions } = await lmkJson(executable, ["sessions"], env);
-  const list = Array.isArray(sessions) ? sessions : [];
-  const joined = [];
-  const warnings = [];
-  for (const group of groups) {
-    signal.throwIfAborted();
-    if (list.find(s => s.fp === fp)?.groups?.includes(group)) {
-      joined.push(group);
-      continue;
-    }
-    const siblings = list
-      .filter(s => s.fp !== fp && s.groups?.includes(group))
-      .sort(
-        (a, b) =>
-          (Number(Boolean(b.running)) - Number(Boolean(a.running))) ||
-          String(b.last_ran ?? "").localeCompare(String(a.last_ran ?? ""))
-      );
-    const failures = [];
-    let ok = false;
-    for (const sibling of siblings) {
-      signal.throwIfAborted();
-      try {
-        await inviteFrom(
-          executable,
-          sibling,
-          group,
-          link => lmkJson(executable, ["--session", fp, "join", link], env, inviteWaitMs),
-          signal,
-          env,
-          inviteWaitMs
-        );
-        joined.push(group);
-        ok = true;
-        break;
-      } catch (error) {
-        failures.push(`${sibling.fp}: ${error.stderr?.trim() || error.message}`);
-      }
-    }
-    if (!ok) {
-      warnings.push(
-        `letmeknow: cannot join ${group} through a session of this machine${failures.length ? ` (${failures.join("; ")})` : ""}`
-      );
-    }
-  }
+  signal.throwIfAborted();
+  const { sessions = [] } = await lmkJson(executable, ["sessions"], env, 30_000);
+  signal.throwIfAborted();
+  const current = sessions.find(s => s.fp === fp)?.groups ?? [];
+  const joined = groups.filter(g => current.includes(g));
+  const warnings = groups.filter(g => !current.includes(g))
+    .map(g => `letmeknow: device not enrolled in ${g}. Ask its admin for an invite.`);
   return { joined, warnings };
 }
 
@@ -974,10 +904,12 @@ Harness-agnostic letmeknow wrapper for herdr-core (hc).
 Stops parsing options at the first positional <command> or --.
 
 letmeknow options:
-  --join <g1,g2>           Join group IDs (repeatable/comma-separated; "" disables)
+  --join <g1,g2>           Check device membership (repeatable/comma-separated; "" disables)
   --no-join                Disable group joining
   --attach <fp>            Attach to an existing detached session ("" disables)
   --session <fp>           Resume a saved letmeknow session fingerprint
+  --lmk-home <path>        Isolate this device and its rooms
+  --keep                   Retain this route on exit
   --key <name>             Persist and resume session fingerprint under this key
   --ready-file <path>      Write atomic JSON { fp, groups, warnings } or { error }
   --deliver <always|idle>  Delivery mode (default: always; idle adds --if idle)

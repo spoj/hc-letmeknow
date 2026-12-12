@@ -228,32 +228,10 @@ const cmd = rest[0];
 
 if (cmd === "sessions") {
   const st = loadSt();
-  const list = [
-    { fp: "sib0000000000001", running: true, groups: ["grp_alpha", "grp_beta"] },
-    ...Object.entries(st.sessions).map(([fp, v]) => ({ fp, running: v.running, groups: v.groups })),
-  ];
-  process.stdout.write(JSON.stringify({ sessions: list }) + "\\n");
-  process.exit(0);
-}
-if (cmd === "invite") {
-  const gIdx = rest.indexOf("--group");
-  const grp = gIdx >= 0 ? rest[gIdx + 1] : "grp_alpha";
   const ctl = loadCtl();
-  if (ctl.joinDelayMs > 0) {
-    await new Promise(r => setTimeout(r, ctl.joinDelayMs));
-  }
-  process.stdout.write(JSON.stringify({ link: "https://letmeknow.dev/i/" + grp }) + "\\n");
-  process.exit(0);
-}
-if (cmd === "join") {
-  const link = rest[1] || "";
-  const grp = link.split("/").at(-1) || "grp_alpha";
-  const st = loadSt();
-  if (st.sessions[sessionArg] && !st.sessions[sessionArg].groups.includes(grp)) {
-    st.sessions[sessionArg].groups.push(grp);
-    saveSt(st);
-  }
-  process.stdout.write(JSON.stringify({ joined: grp }) + "\\n");
+  if (ctl.joinDelayMs > 0) await new Promise(r => setTimeout(r, ctl.joinDelayMs));
+  const list = Object.entries(st.sessions).map(([fp, v]) => ({ fp, running: v.running, groups: ["grp_alpha", "grp_beta"] }));
+  process.stdout.write(JSON.stringify({ sessions: list }) + "\\n");
   process.exit(0);
 }
 if (cmd === "intro") {
@@ -514,7 +492,7 @@ test("hc-lmk-exec performs POSIX exec (same PID), exports env, deletes temp env 
   let stderr = "";
   proc.stderr.on("data", c => (stderr += c));
 
-  // Target must boot BEFORE the 600ms group join completes, AND inherit the exact PID of hc-lmk-exec!
+  // Target must boot BEFORE the 600ms membership check completes, AND inherit the exact PID of hc-lmk-exec!
   const report = await waitFor(async () => existsSync(reportFile) && JSON.parse(await readFile(reportFile, "utf8")), 5000, "target boot");
   assert.equal(report.pid, proc.pid, "POSIX exec must preserve PID (no lingering sh/node wrapper)");
   assert.equal(report.readyExistsAtBoot, false, "harness must boot concurrently BEFORE slow group join completes");
@@ -527,7 +505,7 @@ test("hc-lmk-exec performs POSIX exec (same PID), exports env, deletes temp env 
   assert.equal(report.env.CLAUDE_LETMEKNOW_DISABLE, "1");
   assert.equal(report.env.AGY_CLI_OSC7501, "on");
 
-  // Ready file written after slow sibling join finishes
+  // Ready file written after slow membership check finishes
   const ready = await waitFor(async () => existsSync(readyFile) && JSON.parse(await readFile(readyFile, "utf8")), 5000, "ready file");
   assert.equal(ready.fp, "fffffffffffffff1");
   assert.deepEqual(ready.groups, ["grp_alpha"]);
@@ -1128,7 +1106,7 @@ test("hc-lmk _exec (Windows/remote inner path) boots concurrently with slow join
     5000,
     "win-exec target boot"
   );
-  assert.equal(report.readyExistsAtBoot, false, "_exec must boot child before slow sibling join finishes");
+  assert.equal(report.readyExistsAtBoot, false, "_exec must boot child before slow membership check finishes");
   assert.equal(report.env.LETMEKNOW_SESSION, "fffffffffffffff1");
   assert.equal(report.env.LETMEKNOW_BIN, fx.fakeLmkPath);
   assert.equal(report.env.AGY_LETMEKNOW_DISABLE, "1");
