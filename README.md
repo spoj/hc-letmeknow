@@ -58,18 +58,18 @@ hc-lmk --bg --json --name worker --join <group> -- agy --dangerously-skip-permis
 ```
 
 **`letmeknow` options:**
-- `--join <g1,g2>`: repeatable/comma-separated group IDs (`""` or `--no-join` disables joining)
+- `--join <g1,g2>`: repeatable/comma-separated group IDs (`""` or `--no-join` disables enrollment checks)
 - `--attach <fp>`: attach to an existing detached session (`""` or `--no-attach` disables attach)
 - `--session <fp>`: resume a saved session fingerprint
 - `--key <name>`: persist and resume session fingerprint in `~/.local/state/hc-letmeknow/sessions.json`
-- `--ready-file <path>`: atomic JSON `{ fp, groups, warnings }` or `{ error }` written after group join
+- `--ready-file <path>`: atomic JSON `{ fp, groups, warnings }` or `{ error }` written after checking group membership
 - `--deliver <always|idle>`: delivery mode (default: `always`; `idle` defers while `working`/`blocked` and delivers on `idle` via `--if idle` or confirmed `done`)
 - `--inline-bytes <n>`: max UTF-8 bytes for single-event inline delivery (default: `1536`)
 - `--boot-fallback-ms <n>`: boot gate fallback for non-OSC-7501 programs (default: `5000`)
 - `--config <path>`: config file path (default: `~/.config/hc-letmeknow/config.json`)
 - `--hc <bin>`: `hc` binary name or path (default: `hc`)
 - `--letmeknow-bin <path>`: explicit `letmeknow` binary path (skips npm cache/download)
-- `--intro <text>`: set session intro after joining groups
+- `--intro <text>`: set session intro after checking group membership
 - `--prefix <text>`: delivery prefix (default: `[letmeknow]`)
 
 **`hc` passthrough options:**
@@ -90,12 +90,12 @@ Inside an `hc-lmk` terminal, run `lmk <args...>` to execute commands against the
 ## Architecture
 
 1. **Inner PTY entrypoint**:
-   - On Unix, **`bin/hc-lmk-exec`** (POSIX `sh`) runs `node src/prepare.mjs` to spawn detached `src/sidecar.mjs`, waits only for `letmeknow` `ready` (so the harness boots concurrently with slow sibling group joins), sources & deletes a `0600` temp env file exporting `LETMEKNOW_SESSION`, `LETMEKNOW_BIN`, `LETMEKNOW_LOG`, `AGY_LETMEKNOW_DISABLE=1`, `PI_LETMEKNOW_DISABLE=1`, `CLAUDE_LETMEKNOW_DISABLE=1`, and `AGY_CLI_OSC7501=on`, then calls POSIX `exec "$@"` so the harness owns the PTY directly.
+   - On Unix, **`bin/hc-lmk-exec`** (POSIX `sh`) runs `node src/prepare.mjs` to spawn detached `src/sidecar.mjs`, waits only for `letmeknow` `ready` (so the harness boots concurrently with the enrollment check), sources & deletes a `0600` temp env file exporting `LETMEKNOW_SESSION`, `LETMEKNOW_BIN`, `LETMEKNOW_LOG`, `AGY_LETMEKNOW_DISABLE=1`, `PI_LETMEKNOW_DISABLE=1`, `CLAUDE_LETMEKNOW_DISABLE=1`, and `AGY_CLI_OSC7501=on`, then calls POSIX `exec "$@"` so the harness owns the PTY directly.
    - On Windows (and remote `--on` / in-place wrapping), **`node bin/hc-lmk _exec`** starts `src/sidecar.mjs` with a kept IPC channel (`windowsHide: true`), spawns `<cmd>` directly with `stdio: "inherit"` and `windowsHide: false` (resolving `.exe` directly and `.cmd`/`.bat` shims like `pi.cmd`/`codex.cmd` via properly escaped `cmd.exe /d /s /c`), mirrors its exit code, and gracefully shuts down the sidecar over IPC on child exit (or parent disconnect).
 2. **`src/sidecar.mjs`**:
    - Downloads & SHA-512 verifies the latest `0.29.x` `@letmeknow/<platform>-<arch>` into `~/.cache/hc-letmeknow/`, falling back offline to `~/.cache/{hc,agy,pi}-letmeknow`.
    - Starts session with priority `--session` / `--key` -> `attach` -> fresh `listen`.
-   - Writes `~/.local/state/hc-letmeknow/term-<HC_TERMINAL_ID>.json` (`0600`), sets `hc label <id> lmk=<fp>` (re-applied on reconnect and cleared with `lmk=` on clean exit while the terminal is still alive), joins groups via local siblings (180s timeout), runs `--intro` (or mirrors `hc` `labels.where` to `letmeknow intro` when `--intro` is unset), and writes `--ready-file` atomically.
+   - Writes `~/.local/state/hc-letmeknow/term-<HC_TERMINAL_ID>.json` (`0600`), sets `hc label <id> lmk=<fp>` (re-applied on reconnect and cleared with `lmk=` on clean exit while the terminal is still alive), checks requested groups against the device memberships in the `listen` or `attach` ready event, falls back to `letmeknow sessions` for older versions (30s timeout), runs `--intro` (or mirrors `hc` `labels.where` to `letmeknow intro` when `--intro` is unset), and writes `--ready-file` atomically.
    - Follows `hc events --json --terminal <id>` (with reconnect & `hc get` check) and watches the target PID.
    - Holds inbound events during boot until first OSC 7501 `idle`/`done`/`working` status or `bootFallbackMs`.
    - Coalesces events for 2s (12 KiB line cap, 50 KB / 2000 line batch cap), delivering guaranteed single-line pastes via `hc send --json [--if idle]`. Single events `<= inlineBytes` are inlined (with `session`/`log` hint on first delivery); larger or multi-event batches spill atomically (`0600`) to `~/.local/state/hc-letmeknow/inbox/<fp>/<seq>.jsonl` with a 1-line pointer.

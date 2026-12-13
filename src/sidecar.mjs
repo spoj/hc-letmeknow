@@ -663,6 +663,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
   try {
     const executable = cfg.letmeknowBin || (await installBinary(msg => warnings.push(msg)));
     const savedFp = cfg.session || (await loadSavedSessionFp(cfg.key));
+    let readyGroups;
 
     const tryStart = args =>
       new Promise((resolveStart, rejectStart) => {
@@ -706,10 +707,14 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
             wake(line);
             return;
           }
+          if (settled && listenChild !== child) return;
           fp = event.fp;
           bin = event.bin || executable;
           log = event.log || "";
           attached = args.includes("attach");
+          // Both listen and attach can report enrollment. A new ready before
+          // the startup check replaces the snapshot even if groups is absent.
+          readyGroups = event.groups;
           if (!settled) {
             settled = true;
             listenChild = child;
@@ -767,7 +772,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
 
     let joinError;
     try {
-      const joined = await joinListed(bin, fp, cfg.groups, stop.signal, childEnv);
+      const joined = await joinListed(bin, fp, cfg.groups, stop.signal, childEnv, readyGroups);
       activeGroups = joined.joined;
       warnings.push(...joined.warnings);
     } catch (err) {

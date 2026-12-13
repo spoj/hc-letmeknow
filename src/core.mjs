@@ -862,12 +862,15 @@ export async function lmkJson(executable, args, env, timeout = 0) {
 
 // Routes inherit the device's memberships. An absent group requires one explicit
 // device enrollment by an authorized admin. No sibling can supply a new invite.
-export async function joinListed(executable, fp, groups, signal, env) {
+export async function joinListed(executable, fp, groups, signal, env, readyGroups) {
   if (!groups.length) return { joined: [], warnings: [] };
   signal.throwIfAborted();
-  const { sessions = [] } = await lmkJson(executable, ["sessions"], env, 30_000);
-  signal.throwIfAborted();
-  const current = sessions.find(s => s.fp === fp)?.groups ?? [];
+  let current = readyGroups;
+  if (!Array.isArray(current) || !current.every(g => typeof g === "string")) {
+    const { sessions = [] } = await lmkJson(executable, ["sessions"], env, 30_000);
+    signal.throwIfAborted();
+    current = sessions.find(s => s.fp === fp)?.groups ?? [];
+  }
   const joined = groups.filter(g => current.includes(g));
   const warnings = groups.filter(g => !current.includes(g))
     .map(g => `letmeknow: device not enrolled in ${g}. Ask its admin for an invite.`);

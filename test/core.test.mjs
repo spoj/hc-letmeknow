@@ -333,9 +333,12 @@ test("joinListed checks device enrollment without inviting a sibling", async () 
 if (process.argv.slice(2).join(" ") !== "sessions") process.exit(9);
 console.log(JSON.stringify({sessions:[{fp:"dev/route",groups:["enrolled"]},{fp:"other",groups:["absent"]}]}));
 `, { mode: 0o755 });
-    const result = await joinListed(fake, "dev/route", ["enrolled", "absent"], new AbortController().signal, process.env);
-    assert.deepEqual(result.joined, ["enrolled"]);
-    assert.match(result.warnings[0], /not enrolled in absent/);
+    for (const missingOrInvalid of [undefined, "absent", ["absent", null]]) {
+      const result = await joinListed(fake, "dev/route", ["enrolled", "absent"], new AbortController().signal, process.env, missingOrInvalid);
+      assert.deepEqual(result.joined, ["enrolled"]);
+      assert.match(result.warnings[0], /not enrolled in absent/);
+    }
+    await assert.rejects(joinListed(fake, "dev/route", ["enrolled"], AbortSignal.abort(), process.env, ["enrolled"]), { name: "AbortError" });
   } finally { await rm(tmp, { recursive: true, force: true }); }
 });
 

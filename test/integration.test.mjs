@@ -254,7 +254,7 @@ if (cmd === "attach") {
     process.exit(1);
   }
   const fp = sessionArg || "attach0000000001";
-  process.stdout.write(JSON.stringify({ type: "ready", fp, bin: ${JSON.stringify(fakeLmkPath)}, log: "/tmp/fake-attach.log" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "ready", fp, bin: ${JSON.stringify(fakeLmkPath)}, log: "/tmp/fake-attach.log", groups: ctl.readyGroups }) + "\\n");
   const iv = setInterval(() => {}, 1000);
   process.on("SIGTERM", () => { clearInterval(iv); process.exit(0); });
   await new Promise(() => {});
@@ -280,7 +280,7 @@ if (cmd === "listen") {
     saveSt(st);
   }
   const logFile = ${JSON.stringify(join(work, "lmk-session.log"))};
-  process.stdout.write(JSON.stringify({ type: "ready", fp, bin: ${JSON.stringify(fakeLmkPath)}, log: logFile }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "ready", fp, bin: ${JSON.stringify(fakeLmkPath)}, log: logFile, groups: ctl.readyGroups }) + "\\n");
   let offset = 0;
   const iv = setInterval(() => {
     const curCtl = loadCtl();
@@ -967,15 +967,15 @@ test("sidecar --deliver idle defers during working, delivers on confirmed done w
   await new Promise(resolve => sidecar.once("exit", resolve));
 });
 
-test("sidecar start priority: --session -> --key -> attach -> fresh listen with fallbacks", async () => {
+test("sidecar uses ready groups from the successful listen, resume or attach after fallbacks", async () => {
   const fx = await createFakeEnv("priority");
-  await fx.setLmkControl({ attachFails: true });
+  await fx.setLmkControl({ attachFails: true, readyGroups: ["grp_beta", "other"] });
 
   // 1. First run with --key myconv and failing --attach -> falls back to fresh listen (fp = fffffffffffffff1) and saves key
   const ready1 = join(fx.work, "r1.json");
   const enc1 = encodeExecOpts({
     joinSpecified: true,
-    join: [],
+    join: ["grp_alpha", "grp_beta"],
     key: "myconv",
     attachSpecified: true,
     attach: "deadattach000001",
@@ -993,14 +993,17 @@ test("sidecar start priority: --session -> --key -> attach -> fresh listen with 
   assert.equal(m1.fp, "fffffffffffffff1");
   const r1Data = await waitFor(async () => existsSync(ready1) && JSON.parse(await readFile(ready1, "utf8")));
   assert.equal(r1Data.warnings.some(w => w.includes("not attached to deadattach000001")), true);
+  assert.deepEqual(r1Data.groups, ["grp_beta"]);
+  assert.ok(r1Data.warnings.some(w => w.includes("not enrolled in grp_alpha")));
   s1.send({ type: "shutdown" });
   await new Promise(resolve => s1.once("exit", resolve));
 
   // 2. Second run with same --key myconv -> resumes fffffffffffffff1!
+  await fx.setLmkControl({ readyGroups: [] });
   const ready2 = join(fx.work, "r2.json");
   const enc2 = encodeExecOpts({
     joinSpecified: true,
-    join: [],
+    join: ["grp_alpha"],
     key: "myconv",
     attachSpecified: true,
     attach: "",
@@ -1016,15 +1019,18 @@ test("sidecar start priority: --session -> --key -> attach -> fresh listen with 
   const m2 = await new Promise(resolve => s2.once("message", resolve));
   assert.equal(m2.ok, true);
   assert.equal(m2.fp, "fffffffffffffff1");
+  const r2Data = await waitFor(async () => existsSync(ready2) && JSON.parse(await readFile(ready2, "utf8")));
+  assert.deepEqual(r2Data.groups, []);
+  assert.match(r2Data.warnings[0], /not enrolled in grp_alpha/);
   s2.send({ type: "shutdown" });
   await new Promise(resolve => s2.once("exit", resolve));
 
   // 3. Explicit --session failing falls back to working --attach!
-  await fx.setLmkControl({ attachFails: false, sessionFailFps: ["missing000000001"] });
+  await fx.setLmkControl({ attachFails: false, sessionFailFps: ["missing000000001"], readyGroups: ["grp_alpha"] });
   const ready3 = join(fx.work, "r3.json");
   const enc3 = encodeExecOpts({
     joinSpecified: true,
-    join: [],
+    join: ["grp_alpha"],
     session: "missing000000001",
     attachSpecified: true,
     attach: "liveattach000001",
@@ -1042,8 +1048,10 @@ test("sidecar start priority: --session -> --key -> attach -> fresh listen with 
   assert.equal(m3.fp, "liveattach000001");
   const r3Data = await waitFor(async () => existsSync(ready3) && JSON.parse(await readFile(ready3, "utf8")));
   assert.equal(r3Data.warnings.some(w => w.includes("not missing000000001 again")), true);
+  assert.deepEqual(r3Data.groups, ["grp_alpha"]);
   s3.send({ type: "shutdown" });
   await new Promise(resolve => s3.once("exit", resolve));
+  assert.equal((await fx.readLmkCalls()).some(c => c.args?.includes("sessions")), false);
 });
 
 test("hc-lmk _exec (Windows/remote inner path) boots concurrently with slow join, runs lmk CLI, and shuts down sidecar gracefully via IPC", async () => {
