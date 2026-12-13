@@ -6,7 +6,6 @@ export function resolveSessionTarget(env = process.env) {
   let bin = env.LETMEKNOW_BIN || "";
   let fp = env.LETMEKNOW_SESSION || "";
   const inherited = bin && fp ? { bin, fp, source: "env" } : null;
-  if (inherited && fp.includes("/")) return inherited;
   const terminalId = env.HC_TERMINAL_ID;
   if (terminalId) {
     const file = termStatePath(terminalId);
@@ -23,7 +22,9 @@ export function resolveSessionTarget(env = process.env) {
         const replaces = state.replaces;
         const handover = state.terminalId === terminalId && state.sidecarPid &&
           replaces?.fp && replaces.bin && (!fp || replaces.fp === fp) && (!bin || replaces.bin === bin);
-        if (inherited && !handover) return inherited;
+        // A patch upgrade may replace the binary of the same retained route.
+        // Never redirect an inherited terminal address to a different inbox.
+        if (inherited && (!handover || (fp.includes("/") && state.fp !== fp))) return inherited;
         bin = handover ? state.bin : bin || state.bin;
         fp = handover ? state.fp : fp || state.fp;
         if (bin && fp) {

@@ -1052,6 +1052,14 @@ test("sidecar uses ready groups from the successful listen, resume or attach aft
   s3.send({ type: "shutdown" });
   await new Promise(resolve => s3.once("exit", resolve));
   assert.equal((await fx.readLmkCalls()).some(c => c.args?.includes("sessions")), false);
+
+  const failed = encodeExecOpts({ ...decodeExecOpts(enc3), replaces: { fp: "missing000000001", bin: fx.fakeLmkPath } });
+  const s4 = spawn(process.execPath, [SIDECAR, "--opts", failed, "--terminal", "t34", "--keep-ipc"], {
+    env: homeEnv(fx.home), stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
+  spawnedChildren.push(s4);
+  const error = await new Promise(resolve => s4.once("message", resolve));
+  assert.equal(error.ok, false, "a failed handover cannot fall back to a different address");
 });
 
 test("hc-lmk _exec (Windows/remote inner path) boots concurrently with slow join, runs lmk CLI, and shuts down sidecar gracefully via IPC", async () => {
@@ -1166,6 +1174,18 @@ test("hc-lmk _exec (Windows/remote inner path) boots concurrently with slow join
     assert.equal(handover.code, 0, handover.stderr);
     assert.equal(JSON.parse(handover.stdout).session, expected);
   }
+
+  const address = "fffffffffffffff1/0000000000000001";
+  for (const [next, expected] of [[address, 0], [termState.fp, 1]]) {
+    const old = join(fx.home, "missing-old-bin");
+    await writeFile(termFile, JSON.stringify({ ...termState, fp: next, replaces: { fp: address, bin: old } }));
+    const probe = await runNodeScript(LMK_BIN, ["echo", "patch"], {
+      env: homeEnv(fx.home, { HC_TERMINAL_ID: "t71", LETMEKNOW_BIN: old, LETMEKNOW_SESSION: address }),
+    });
+    assert.equal(probe.code, expected, probe.stderr);
+    if (expected === 0) assert.equal(JSON.parse(probe.stdout).session, address);
+  }
+  await writeFile(termFile, JSON.stringify(termState));
 
   // Release child -> hc-lmk _exec sends IPC shutdown -> sidecar exits cleanly well under 60s poll interval
   const exitPromise = new Promise(resolve => proc.once("exit", code => resolve(code)));

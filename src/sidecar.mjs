@@ -735,6 +735,8 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
           await tryStart(["--session", savedFp, "listen"]);
           return;
         } catch (err) {
+          // A live handover must keep the requested inbox, even if it is busy.
+          if (execOpts.replaces) throw err;
           warnings.push(`letmeknow: not ${savedFp} again (${err.message})`);
         }
       }
