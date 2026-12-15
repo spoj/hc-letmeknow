@@ -18,10 +18,14 @@ export function resolveSessionTarget(env = process.env) {
       }
       if (state && (state.sidecarPid === undefined || isAlive(state.sidecarPid))) {
         // A running agent inherits its original environment for its entire life.
-        // A replacement listener can take over that exact terminal and identity.
-        const replaces = state.replaces;
-        const handover = state.terminalId === terminalId && state.sidecarPid &&
-          replaces?.fp && replaces.bin && (!fp || replaces.fp === fp) && (!bin || replaces.bin === bin);
+        // A replacement listener can take over that exact terminal and identity,
+        // including across multiple consecutive live patch upgrades.
+        const replacesList = Array.isArray(state.replaces) ? state.replaces : state.replaces ? [state.replaces] : [];
+        const handover = Boolean(
+          state.terminalId === terminalId &&
+          state.sidecarPid &&
+          replacesList.some(r => r?.fp && r?.bin && (!fp || r.fp === fp) && (!bin || r.bin === bin))
+        );
         // A patch upgrade may replace the binary of the same retained route.
         // Never redirect an inherited terminal address to a different inbox.
         if (inherited && (!handover || (fp.includes("/") && state.fp !== fp))) return inherited;

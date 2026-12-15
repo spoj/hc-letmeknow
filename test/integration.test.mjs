@@ -1185,6 +1185,24 @@ test("hc-lmk _exec (Windows/remote inner path) boots concurrently with slow join
     assert.equal(probe.code, expected, probe.stderr);
     if (expected === 0) assert.equal(JSON.parse(probe.stdout).session, address);
   }
+  // Consecutive live patch upgrades carry forward earlier replaced binaries in an array.
+  {
+    const origBin = join(fx.home, "missing-v1-bin");
+    const midBin = join(fx.home, "missing-v2-bin");
+    await writeFile(
+      termFile,
+      JSON.stringify({
+        ...termState,
+        fp: address,
+        replaces: [{ fp: address, bin: origBin }, { fp: address, bin: midBin }],
+      })
+    );
+    const probe = await runNodeScript(LMK_BIN, ["echo", "second-patch"], {
+      env: homeEnv(fx.home, { HC_TERMINAL_ID: "t71", LETMEKNOW_BIN: origBin, LETMEKNOW_SESSION: address }),
+    });
+    assert.equal(probe.code, 0, probe.stderr);
+    assert.equal(JSON.parse(probe.stdout).session, address);
+  }
   await writeFile(termFile, JSON.stringify(termState));
 
   // Release child -> hc-lmk _exec sends IPC shutdown -> sidecar exits cleanly well under 60s poll interval

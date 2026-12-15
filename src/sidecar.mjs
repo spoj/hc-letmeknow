@@ -141,6 +141,30 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
     await writeJsonAtomic(cfg.readyFile, payload);
   };
 
+  const resolveReplaces = () => {
+    if (!execOpts.replaces) return undefined;
+    const incoming = Array.isArray(execOpts.replaces) ? execOpts.replaces : [execOpts.replaces];
+    const prior = [];
+    try {
+      if (existsSync(statePath)) {
+        const prev = JSON.parse(readFileSync(statePath, "utf8"));
+        if (prev?.terminalId === terminalId && prev.replaces) {
+          prior.push(...(Array.isArray(prev.replaces) ? prev.replaces : [prev.replaces]));
+        }
+      }
+    } catch {}
+    const merged = [];
+    for (const entry of [...prior, ...incoming]) {
+      if (!entry?.fp || !entry?.bin) continue;
+      if (!merged.some(x => x.fp === entry.fp && x.bin === entry.bin)) {
+        merged.push({ fp: entry.fp, bin: entry.bin });
+      }
+    }
+    if (!merged.length) return undefined;
+    return merged.length === 1 ? merged[0] : merged;
+  };
+  const effectiveReplaces = resolveReplaces();
+
   const writeTermState = async () => {
     if (shuttingDown || !fp) return;
     await writeJsonAtomic(statePath, {
@@ -149,7 +173,7 @@ export async function runSidecar({ encodedOpts, terminalId, watchPid, errLogPath
       log,
       home,
       sidecarPid: process.pid,
-      ...(execOpts.replaces ? { replaces: execOpts.replaces } : {}),
+      ...(effectiveReplaces ? { replaces: effectiveReplaces } : {}),
       groups: activeGroups,
       terminalId,
       warnings,
