@@ -258,32 +258,42 @@ test("classifyHcError recognizes exit codes and JSON error kinds", () => {
   assert.equal(classifyHcError({ code: 1, stderr: "socket reset" }), "transient");
 });
 
-test("installBinary downloads verified 0.29.x, rejects bad SHA-512, and falls back offline across hc/agy/pi caches", async () => {
+test("installBinary verifies downloads and only selects stable 0.30.x online or offline", async () => {
   const home = await mkdtemp(join(tmpRoot, "home-install-"));
   const origHome = process.env.HOME;
   const origUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
+  const cacheBinDir = (cache, version) => join(home, ".cache", cache, TARGET, version, "bin");
+  const cacheRelease = async (cache, version) => {
+    const dir = cacheBinDir(cache, version);
+    await mkdir(dir, { recursive: true });
+    const bin = join(dir, EXECUTABLE);
+    await writeFile(bin, `bin-${version}`, { mode: 0o755 });
+    return bin;
+  };
   try {
-    const pkg4 = await makeTarball(tmpRoot, "0.29.4", "bin-0.29.4");
-    const pkg5 = await makeTarball(tmpRoot, "0.29.5", "bin-0.29.5");
-    const url4 = "https://fixtures.invalid/0.29.4.tgz";
-    const url5 = "https://fixtures.invalid/0.29.5.tgz";
+    const pkg4 = await makeTarball(tmpRoot, "0.30.4");
+    const pkg5 = await makeTarball(tmpRoot, "0.30.5");
+    const url4 = "https://fixtures.invalid/0.30.4.tgz";
+    const url5 = "https://fixtures.invalid/0.30.5.tgz";
+    const ineligible = { "0.29.99": {}, "0.31.0": {}, "0.30.99-beta.1": {} };
 
-    let mode = "online";
+    let mode = "no-release";
     mock.method(globalThis, "fetch", async url => {
       if (mode === "offline") throw new Error("network unreachable");
       if (url === `https://registry.npmjs.org/@letmeknow/${TARGET}`) {
+        if (mode === "no-release") return Response.json({ versions: ineligible });
         if (mode === "bad-integrity") {
           return Response.json({
-            versions: { "0.29.5": { dist: { tarball: url5, integrity: "sha512-BAD" } } },
+            versions: { "0.30.5": { dist: { tarball: url5, integrity: "sha512-BAD" } } },
           });
         }
         return Response.json({
           versions: {
-            "0.25.9": { dist: { tarball: url4, integrity: pkg4.integrity } },
-            "0.29.4": { dist: { tarball: url4, integrity: pkg4.integrity } },
-            "0.29.0": { dist: { tarball: url5, integrity: pkg5.integrity } },
+            ...ineligible,
+            "0.30.4": { dist: { tarball: url4, integrity: pkg4.integrity } },
+            "0.30.0": {},
           },
         });
       }
@@ -292,30 +302,31 @@ test("installBinary downloads verified 0.29.x, rejects bad SHA-512, and falls ba
       throw new Error(`unexpected url ${url}`);
     });
 
-    // Online downloads verified 0.29.4 into ~/.cache/hc-letmeknow
-    const bin4 = await installBinary();
-    assert.equal(bin4, join(home, ".cache", "hc-letmeknow", TARGET, "0.29.4", "bin", EXECUTABLE));
-    assert.equal(await readFile(bin4, "utf8"), "bin-0.29.4");
+    await cacheRelease("hc-letmeknow", "0.29.99");
+    await cacheRelease("agy-letmeknow", "0.31.0");
+    await cacheRelease("pi-letmeknow", "0.30.99-beta.1");
+    await assert.rejects(() => installBinary(), /no 0\.30 release/);
+    mode = "offline";
+    await assert.rejects(() => installBinary(), /network unreachable/);
 
-    // Bad SHA-512 integrity rejects without falling back
+    mode = "online";
+    const bin4 = await installBinary();
+    assert.equal(bin4, join(cacheBinDir("hc-letmeknow", "0.30.4"), EXECUTABLE));
+    assert.equal(await readFile(bin4, "utf8"), "bin-0.30.4");
+
+    // Bad SHA-512 integrity rejects even with a valid patch already cached.
     mode = "bad-integrity";
     await assert.rejects(() => installBinary(), /does not match its integrity/);
 
-    // Offline picks highest across hc-letmeknow (0.29.4), agy-letmeknow (0.29.5), pi-letmeknow (0.29.6)
-    const agyDir = join(home, ".cache", "agy-letmeknow", TARGET, "0.29.5", "bin");
-    const piDir = join(home, ".cache", "pi-letmeknow", TARGET, "0.29.6", "bin");
-    await mkdir(agyDir, { recursive: true });
-    await mkdir(piDir, { recursive: true });
-    await writeFile(join(agyDir, EXECUTABLE), "bin-0.29.5", { mode: 0o755 });
-    const piBin = join(piDir, EXECUTABLE);
-    await writeFile(piBin, "bin-0.29.6", { mode: 0o755 });
-
     mode = "offline";
+    assert.equal(await installBinary(), bin4);
+    const agyBin = await cacheRelease("agy-letmeknow", "0.30.5");
+    assert.equal(await installBinary(), agyBin);
+    const piBin = await cacheRelease("pi-letmeknow", "0.30.6");
     const warnings = [];
-    const offlineBin = await installBinary(w => warnings.push(w));
-    assert.equal(offlineBin, piBin);
+    assert.equal(await installBinary(w => warnings.push(w)), piBin);
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /running cached 0\.29\.6/);
+    assert.match(warnings[0], /running cached 0\.30\.6/);
   } finally {
     mock.restoreAll();
     if (origHome === undefined) delete process.env.HOME;

@@ -7,7 +7,7 @@ import { dirname, join, resolve, win32 as win32Path } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-export const MINOR = "0.29";
+export const MINOR = "0.30";
 export const TARGET = `${process.platform}-${process.arch}`;
 export const EXECUTABLE = process.platform === "win32" ? "letmeknow.exe" : "letmeknow";
 export const DEFAULT_DEBOUNCE_MS = 2000;
